@@ -1,0 +1,581 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, it } from "node:test";
+
+import {
+  extractAgentDiscoveryLinks,
+  extractVisibleText,
+  formatJson,
+  formatSarif,
+  formatText,
+  hasHeaderNoindex,
+  hasMetaNoindex,
+  isCrawlerAllowed,
+  runAudit,
+  validateAuditUrl,
+} from "../src/audit.mjs";
+import { fetchFreeParseSnapshot, normalizeDomain } from "../src/parse-free.mjs";
+import { main, parseArgs } from "../bin/parse-audit.mjs";
+
+const tempDirs = [];
+const servers = [];
+
+function makeTempDir() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "parse-audit-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function startServer(handler) {
+  const server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  servers.push(server);
+  const { port } = server.address();
+  return `http://127.0.0.1:${port}`;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { recursive: true, force: true });
+  }
+  while (servers.length > 0) {
+    const server = servers.pop();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+const LONG_BODY =
+  "Fieldset provides developer-first observability, audit trails, and structured verification across distributed teams. ".repeat(
+    8,
+  );
+
+describe("RFC 9309 robots.txt AI search crawler rules", () => {
+  it("flags blocked AI search crawlers while ignoring training-only bots like GPTBot and ClaudeBot", () => {
+    const robots = [
+      "User-agent: GPTBot",
+      "Disallow: /",
+      "",
+      "User-agent: ClaudeBot",
+      "Disallow: /",
+      "",
+      "User-agent: OAI-SearchBot",
+      "Allow: /",
+      "",
+      "User-agent: PerplexityBot",
+      "Disallow: /pricing",
+    ].join("\n");
+
+    assert.equal(isCrawlerAllowed(robots, "OAI-SearchBot", "/"), true);
+    assert.equal(isCrawlerAllowed(robots, "Googlebot", "/"), true);
+    assert.equal(isCrawlerAllowed(robots, "PerplexityBot", "/"), true);
+    assert.equal(isCrawlerAllowed(robots, "PerplexityBot", "/pricing"), false);
+    assert.equal(isCrawlerAllowed(robots, "Claude-SearchBot", "/"), true);
+  });
+
+  it("prefers longest matching rule, breaks ties in favor of Allow, and handles hostile wildcard rules in linear time (ReDoS-safe)", () => {
+    const robots = [
+      "User-agent: *",
+      "Disallow: /docs",
+      "Allow: /docs/public",
+      "Disallow: /same",
+      "Allow: /same",
+      `Disallow: /${"a*".repeat(25)}b$`,
+    ].join("\n");
+    const started = Date.now();
+    assert.equal(
+      isCrawlerAllowed(robots, "OAI-SearchBot", `/${"a".repeat(80)}c`),
+      true,
+    );
+    assert.ok(Date.now() - started < 200);
+    assert.equal(
+      isCrawlerAllowed(robots, "OAI-SearchBot", "/docs/private"),
+      false,
+    );
+    assert.equal(
+      isCrawlerAllowed(robots, "OAI-SearchBot", "/docs/public/a"),
+      true,
+    );
+    assert.equal(isCrawlerAllowed(robots, "OAI-SearchBot", "/same"), true);
+
+    const wildcardPrefixRobots = [
+      "User-agent: *",
+      "Disallow: /*.pdf",
+      "Disallow: /foo*bar",
+      "Disallow: /*.json$",
+    ].join("\n");
+    assert.equal(
+      isCrawlerAllowed(
+        wildcardPrefixRobots,
+        "OAI-SearchBot",
+        "/guide.pdf?download=1",
+      ),
+      false,
+    );
+    assert.equal(
+      isCrawlerAllowed(wildcardPrefixRobots, "OAI-SearchBot", "/foobar/baz"),
+      false,
+    );
+    assert.equal(
+      isCrawlerAllowed(
+        wildcardPrefixRobots,
+        "OAI-SearchBot",
+        "/data.json?v=1",
+      ),
+      true,
+    );
+    assert.equal(
+      isCrawlerAllowed(wildcardPrefixRobots, "OAI-SearchBot", "/data.json"),
+      false,
+    );
+  });
+});
+
+describe("HTML, X-Robots-Tag, and RFC 8288 discovery helpers", () => {
+  it("strips scripts/styles (including whitespace before >) and measures visible non-JS text", () => {
+    const html = `<html><head><style>.a{color:red}</style ><script>window.x=1</script ></head><body><h1>Hello &amp; Welcome</h1><p>${LONG_BODY}</p></body></html>`;
+    const visible = extractVisibleText(html);
+    assert.ok(visible.includes("Hello & Welcome"));
+    assert.ok(!visible.includes("window.x"));
+    assert.ok(visible.length >= 500);
+  });
+
+  it("detects AI search bot meta/header noindex while ignoring training-only X-Robots-Tag", () => {
+    assert.equal(
+      hasMetaNoindex('<meta name="OAI-SearchBot" content="noindex">'),
+      true,
+    );
+    assert.equal(
+      hasMetaNoindex('<meta name="GPTBot" content="noindex">'),
+      false,
+    );
+    assert.equal(hasHeaderNoindex("GPTBot: noindex"), false);
+    assert.equal(hasHeaderNoindex("GPTBot: nofollow, noindex"), false);
+    assert.equal(hasHeaderNoindex("GPTBot: noindex, Googlebot: noindex"), true);
+    assert.equal(hasHeaderNoindex("max-snippet:-1, noindex"), true);
+    assert.equal(hasHeaderNoindex("OAI-SearchBot: noindex"), true);
+    assert.equal(hasHeaderNoindex("noindex, nofollow"), true);
+  });
+
+  it("extracts agent discovery links from HTML <link> and RFC 8288 Link headers without matching quoted params or broken escapes", () => {
+    const html = `<link rel="mcp api-catalog" href="/.well-known/mcp/server-card.json">`;
+    const linkHeader = `</ignored>; title="foo; rel=mcp", </.well-known/agent-card.json>; title="Agents\\\\"; rel="agent-card", </llms.txt>; rel=llms-txt`;
+    const links = extractAgentDiscoveryLinks(html, linkHeader);
+    assert.deepEqual(links, [
+      { source: "html", rel: "mcp", href: "/.well-known/mcp/server-card.json" },
+      {
+        source: "html",
+        rel: "api-catalog",
+        href: "/.well-known/mcp/server-card.json",
+      },
+      {
+        source: "header",
+        rel: "agent-card",
+        href: "/.well-known/agent-card.json",
+      },
+      { source: "header", rel: "llms-txt", href: "/llms.txt" },
+    ]);
+  });
+
+  it("rejects non-HTTP schemes and private hosts unless explicitly opted in", () => {
+    assert.throws(() => validateAuditUrl("file:///etc/passwd"));
+    assert.throws(() => validateAuditUrl("http://169.254.169.254/latest/meta-data"));
+    assert.throws(() => validateAuditUrl("http://127.0.0.1:8080/"));
+    assert.throws(() => validateAuditUrl("http://[fc00::1]/"));
+    assert.throws(() => validateAuditUrl("http://[fe80::1]/"));
+    assert.equal(validateAuditUrl("https://fda.gov/").hostname, "fda.gov");
+    assert.equal(validateAuditUrl("https://fcb.com/").hostname, "fcb.com");
+    assert.equal(
+      validateAuditUrl("http://127.0.0.1:8080/", { allowPrivateHosts: true })
+        .hostname,
+      "127.0.0.1",
+    );
+  });
+});
+
+describe("local directory & Do not claim offline audit", () => {
+  it("passes a clean static build and uses word boundaries for Do not claim rules", async () => {
+    const dir = makeTempDir();
+    mkdirSync(path.join(dir, ".well-known/mcp"), { recursive: true });
+    writeFileSync(
+      path.join(dir, "index.html"),
+      `<!doctype html><html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Fieldset"}</script></head><body><main>Our product helps teams. ${LONG_BODY}</main></body></html>`,
+    );
+    writeFileSync(
+      path.join(dir, "robots.txt"),
+      "User-agent: GPTBot\nDisallow: /\n",
+    );
+    writeFileSync(
+      path.join(dir, "llms.txt"),
+      "# Fieldset\n\n> Developer observability platform.\n",
+    );
+    writeFileSync(
+      path.join(dir, ".well-known/mcp/server-card.json"),
+      JSON.stringify({ name: "fieldset", version: "1.0" }),
+    );
+    const rulesFile = path.join(dir, "do-not-claim.json");
+    // "pro" must NOT falsely flag the word "product".
+    writeFileSync(
+      rulesFile,
+      JSON.stringify({ doNotClaim: ["unlimited free seats", "pro"] }),
+    );
+
+    const report = await runAudit({
+      dir,
+      doNotClaimPath: rulesFile,
+      brand: "fieldset.io",
+      offline: true,
+    });
+
+    assert.equal(report.summary.errors, 0);
+    assert.equal(report.summary.warnings, 0);
+    assert.equal(report.summary.notes, 0);
+    assert.equal(report.parseIndex.status, "offline");
+    assert.ok(
+      report.summary.discoveredEndpoints.includes(
+        "/.well-known/mcp/server-card.json",
+      ),
+    );
+  });
+
+  it("reports robots blocks, noindex, thin non-JS HTML, bad JSON-LD, and Do not claim violations in SARIF v2.1.0", async () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      path.join(dir, "index.html"),
+      `<!doctype html><html><head><meta name="robots" content="noindex,nofollow"><script type="application/ld+json">{bad json</script></head><body><div id="app">We offer unlimited free seats forever.</div></body></html>`,
+    );
+    writeFileSync(
+      path.join(dir, "robots.txt"),
+      "User-agent: OAI-SearchBot\nDisallow: /\nUser-agent: Claude-SearchBot\nDisallow: /\n",
+    );
+    const rulesFile = path.join(dir, "do-not-claim.txt");
+    writeFileSync(rulesFile, "# Prohibited copy\n- unlimited free seats\n");
+
+    const report = await runAudit({
+      dir,
+      doNotClaimPath: rulesFile,
+      offline: true,
+    });
+
+    const ruleIds = report.findings.map((f) => f.ruleId);
+    assert.ok(ruleIds.includes("parse-audit/robots-ai-search"));
+    assert.ok(ruleIds.includes("parse-audit/noindex"));
+    assert.ok(ruleIds.includes("parse-audit/visible-html"));
+    assert.ok(ruleIds.includes("parse-audit/json-ld"));
+    assert.ok(ruleIds.includes("parse-audit/llms-txt"));
+    assert.ok(ruleIds.includes("parse-audit/do-not-claim"));
+    assert.ok(report.summary.errors >= 5);
+
+    const sarif = JSON.parse(formatSarif(report));
+    assert.equal(sarif.version, "2.1.0");
+    assert.equal(sarif.runs[0].tool.driver.name, "parse-audit");
+    assert.equal(sarif.runs[0].results.length, report.findings.length);
+
+    const json = JSON.parse(formatJson(report));
+    assert.equal(json.summary.errors, report.summary.errors);
+  });
+});
+
+describe("live HTTP audit + free keyless Parse public-index integration", () => {
+  it("audits a live site, sends real { subject } and array filter.brand payloads, and parses real check_brand + gap responses", async () => {
+    const siteOrigin = await startServer((req, res) => {
+      if (req.url === "/") {
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          Link: '</.well-known/mcp/server-card.json>; rel="mcp"',
+        });
+        res.end(
+          `<!doctype html><html><head><script type="application/ld+json">{"@type":"WebSite","name":"Linear"}</script></head><body><main>${LONG_BODY}</main></body></html>`,
+        );
+        return;
+      }
+      if (req.url === "/robots.txt") {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end("User-agent: *\nAllow: /\n");
+        return;
+      }
+      if (req.url === "/llms.txt") {
+        res.writeHead(200, { "Content-Type": "text/markdown" });
+        res.end("# Linear\n\n> Issue tracking built for high-velocity teams.\n");
+        return;
+      }
+      if (req.url === "/.well-known/mcp.json") {
+        res.writeHead(200, { "Content-Type": "text/html" });
+        res.end("<!doctype html><html><body>SPA fallback</body></html>");
+        return;
+      }
+      if (req.url === "/.well-known/mcp/server-card.json") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ name: "linear-mcp" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+
+    const parseCalls = [];
+    const parseOrigin = await startServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      parseCalls.push({ url: req.url, body });
+
+      if (req.url === "/v1/tools/check_brand") {
+        assert.deepEqual(body, { subject: "linear.app" });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: {
+              kind: "measured",
+              brand: { id: "brd_linear", name: "Linear", domain: "linear.app" },
+              markets: [
+                {
+                  market: {
+                    id: "mkt_agile",
+                    name: "Agile Project and Issue Management Software",
+                  },
+                  share_named: { value: 0.68, answers: 4355 },
+                  share_recommended: { value: 0.34, answers: 4355 },
+                },
+              ],
+              rivals: {
+                rows: [
+                  { brand: { id: "brd_jira", name: "Jira" } },
+                  { brand: { id: "brd_shortcut", name: "Shortcut" } },
+                ],
+              },
+              agentReadiness: {
+                headline: "Readable and retrieved; expand third-party proof",
+              },
+            },
+            meta: { costCredits: 0 },
+          }),
+        );
+        return;
+      }
+
+      if (
+        req.url === "/v1/tools/search_cited_pages" &&
+        body.pages === "third_party"
+      ) {
+        assert.deepEqual(body.filter, { brand: ["brd_linear"] });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: {
+              rows: [
+                {
+                  url: "https://review.example/best-issue-trackers",
+                  site: "review.example",
+                  citations: 14,
+                },
+              ],
+            },
+          }),
+        );
+        return;
+      }
+
+      if (
+        req.url === "/v1/tools/search_cited_pages" &&
+        body.pages === "community"
+      ) {
+        assert.deepEqual(body.filter, { brand: ["brd_linear"] });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: {
+              rows: [
+                {
+                  url: "https://www.reddit.com/r/softwareengineering/comments/abc/linear_vs_jira/",
+                  site: "reddit.com",
+                  communityPlatform: "reddit",
+                  citations: 9,
+                },
+              ],
+            },
+          }),
+        );
+        return;
+      }
+
+      res.writeHead(404);
+      res.end("{}");
+    });
+
+    const report = await runAudit({
+      url: `${siteOrigin}/`,
+      brand: "linear.app",
+      allowPrivateHosts: true,
+      parseApiOrigin: parseOrigin,
+    });
+
+    assert.equal(report.summary.errors, 0);
+    assert.equal(report.summary.warnings, 0);
+    assert.ok(
+      report.summary.discoveredEndpoints.includes(
+        "/.well-known/mcp/server-card.json",
+      ),
+    );
+    assert.ok(
+      !report.summary.discoveredEndpoints.includes("/.well-known/mcp.json"),
+    );
+
+    assert.equal(report.parseIndex.status, "ok");
+    assert.equal(report.parseIndex.costCredits, 0);
+    assert.equal(report.parseIndex.visibilityState, "measured");
+    assert.equal(report.parseIndex.primaryMarket.mentionedRate, 0.68);
+    assert.equal(report.parseIndex.primaryMarket.recommendedRate, 0.34);
+    assert.deepEqual(report.parseIndex.competitors, ["Jira", "Shortcut"]);
+    assert.equal(report.parseIndex.editorialGaps.length, 1);
+    assert.equal(report.parseIndex.communityThreads.length, 1);
+    assert.equal(parseCalls.length, 3);
+
+    const text = formatText(report);
+    assert.ok(text.includes("Mention rate: 68%"));
+    assert.ok(text.includes("Recommendation rate: 34%"));
+    assert.ok(text.includes("https://review.example/best-issue-trackers"));
+    assert.ok(text.includes("reddit.com"));
+    assert.ok(text.includes("npx -y parse-gl start"));
+  });
+
+  it("withholds percentage shares and skips extra gap calls when Parse index answers are below the 20-answer floor", async () => {
+    let callCount = 0;
+    const parseOrigin = await startServer((_req, res) => {
+      callCount += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          data: {
+            kind: "thin",
+            brand: { id: "brd_tiny", name: "TinyCo", domain: "tiny.example" },
+            markets: [
+              {
+                market: { id: "mkt_dev", name: "Developer Tools" },
+                share_named: { value: 0.55, answers: 11 },
+                share_recommended: { value: 0.27, answers: 11 },
+              },
+            ],
+          },
+          meta: { costCredits: 0 },
+        }),
+      );
+    });
+
+    const snap = await fetchFreeParseSnapshot({
+      domain: "https://www.tiny.example/pricing",
+      origin: parseOrigin,
+      includeGaps: true,
+    });
+    assert.equal(
+      normalizeDomain("https://www.tiny.example/pricing"),
+      "tiny.example",
+    );
+    assert.equal(snap.status, "ok");
+    assert.equal(snap.visibilityState, "thin");
+    assert.equal(snap.primaryMarket.meetsFloor, false);
+    assert.equal(snap.primaryMarket.mentionedRate, null);
+    assert.equal(snap.primaryMarket.recommendedRate, null);
+    // Thin brands must not waste 2 extra gap requests.
+    assert.equal(callCount, 1);
+  });
+
+  it("handles HTTP 429 rate-limit responses gracefully without crashing", async () => {
+    const parseOrigin = await startServer((_req, res) => {
+      res.writeHead(429, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          error: {
+            code: "rate_limited",
+            message: "Daily keyless allowance reached.",
+            hint: "Sign in free to continue.",
+          },
+        }),
+      );
+    });
+
+    const snap = await fetchFreeParseSnapshot({
+      domain: "linear.app",
+      origin: parseOrigin,
+    });
+    assert.equal(snap.status, "rate_limited");
+    assert.equal(snap.httpStatus, 429);
+    assert.ok(snap.message.includes("Daily keyless allowance reached."));
+  });
+});
+
+describe("CLI argument parsing and exit codes", () => {
+  it("accepts a bare domain as positional argument and defaults to HTTPS + keyless Parse lookup", () => {
+    const parsed = parseArgs(["linear.app", "--format", "sarif", "--strict"]);
+    assert.equal(parsed.url, "https://linear.app");
+    assert.equal(parsed.brand, "linear.app");
+    assert.equal(parsed.format, "sarif");
+    assert.equal(parsed.strict, true);
+    assert.equal(parsed.offline, false);
+  });
+
+  it("rejects unknown options and invalid formats", () => {
+    assert.throws(() => parseArgs(["--bogus"]));
+    assert.throws(() => parseArgs(["linear.app", "--format", "xml"]));
+  });
+
+  it("returns exit code 0 on passing offline audit, 1 on errors or --strict warnings, and 2 on invalid flags/files", async () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      path.join(dir, "index.html"),
+      `<!doctype html><html><head><script type="application/ld+json">{"@type":"Organization","name":"Ok"}</script></head><body><main>${LONG_BODY}</main></body></html>`,
+    );
+    writeFileSync(path.join(dir, "robots.txt"), "User-agent: *\nAllow: /\n");
+
+    const origOut = process.stdout.write.bind(process.stdout);
+    const origErr = process.stderr.write.bind(process.stderr);
+    let captured = "";
+    process.stdout.write = (chunk) => {
+      captured += String(chunk);
+      return true;
+    };
+    process.stderr.write = () => true;
+    try {
+      const okCode = await main(["--dir", dir, "--offline", "--format", "json"]);
+      assert.equal(okCode, 0);
+      assert.equal(JSON.parse(captured).summary.warnings, 1);
+
+      captured = "";
+      const strictCode = await main([
+        "--dir",
+        dir,
+        "--offline",
+        "--strict",
+        "--format",
+        "json",
+      ]);
+      assert.equal(strictCode, 1);
+
+      const badFlagCode = await main(["--not-a-real-flag"]);
+      assert.equal(badFlagCode, 2);
+
+      const badSchemeCode = await main(["--url", "file:///etc/passwd", "--offline"]);
+      assert.equal(badSchemeCode, 2);
+
+      writeFileSync(
+        path.join(dir, "robots.txt"),
+        "User-agent: OAI-SearchBot\nDisallow: /\n",
+      );
+      captured = "";
+      const errCode = await main([
+        "--dir",
+        dir,
+        "--offline",
+        "--format",
+        "sarif",
+      ]);
+      assert.equal(errCode, 1);
+      assert.equal(JSON.parse(captured).version, "2.1.0");
+    } finally {
+      process.stdout.write = origOut;
+      process.stderr.write = origErr;
+    }
+  });
+});

@@ -1,0 +1,44 @@
+{
+  "name": "parse-audit",
+  "version": "0.1.0",
+  "description": "MIT AI-readability, agent-endpoint, and free keyless Parse public-index auditor for sites, CI, and coding agents.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "parse-audit": "./bin/parse-audit.mjs"
+  },
+  "exports": {
+    ".": "./src/audit.mjs",
+    "./parse-free": "./src/parse-free.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "SKILL.md",
+    "bin/",
+    "src/"
+  ],
+  "keywords": [
+    "ai-visibility",
+    "agent-readiness",
+    "mcp",
+    "llms-txt",
+    "robots-txt",
+    "sarif",
+    "parse"
+  ],
+  "homepage": "https://parse.gl",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Parsegl/parse-audit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Parsegl/parse-audit/issues"
+  }
+}
