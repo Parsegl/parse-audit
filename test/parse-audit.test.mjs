@@ -19,7 +19,11 @@ import {
   validateAuditUrl,
 } from "../src/audit.mjs";
 import { fetchFreeParseSnapshot, normalizeDomain } from "../src/parse-free.mjs";
-import { PR_COMMENT_MARKER, runGithubAction } from "../bin/github-action.mjs";
+import {
+  PR_COMMENT_MARKER,
+  runGithubAction,
+  upsertPullRequestComment,
+} from "../bin/github-action.mjs";
 import { main, parseArgs } from "../bin/parse-audit.mjs";
 import { readFileSync } from "node:fs";
 
@@ -780,6 +784,46 @@ describe("GitHub Action, Markdown output, and rivals.market alignment", () => {
     });
     assert.equal(code2, 0);
     assert.equal(ghComments.length, 1);
+
+    // Pagination: when a PR already has 100 comments on page 1, find & PATCH
+    // the sticky comment on page 2 instead of posting a duplicate.
+    const patchedBodies = [];
+    const pagedRes = await upsertPullRequestComment({
+      body: "Updated audit body",
+      repo: "acme/web",
+      prNumber: 99,
+      token: "ghs_test",
+      apiUrl: "https://api.github.test",
+      fetcher: async (url, init) => {
+        const parsedUrl = new URL(String(url));
+        const page = parsedUrl.searchParams.get("page");
+        if ((!init?.method || init.method === "GET") && page === "1") {
+          const filler = Array.from({ length: 100 }, (_, i) => ({
+            id: i + 1,
+            body: `unrelated comment ${i + 1}`,
+          }));
+          return new Response(JSON.stringify(filler), { status: 200 });
+        }
+        if ((!init?.method || init.method === "GET") && page === "2") {
+          return new Response(
+            JSON.stringify([{ id: 555, body: `${PR_COMMENT_MARKER}\nold` }]),
+            { status: 200 },
+          );
+        }
+        if (
+          init?.method === "PATCH" &&
+          parsedUrl.pathname.endsWith("/issues/comments/555")
+        ) {
+          patchedBodies.push(JSON.parse(init.body).body);
+          return new Response(JSON.stringify({ id: 555 }), { status: 200 });
+        }
+        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
+      },
+    });
+    assert.equal(pagedRes.ok, true);
+    assert.equal(pagedRes.action, "updated");
+    assert.equal(pagedRes.commentId, 555);
+    assert.equal(patchedBodies.length, 1);
 
     // Format helper directly emits Markdown.
     const report = await runAudit({ dir, brand: "acme.io", offline: true });

@@ -94,18 +94,23 @@ export async function upsertPullRequestComment({
     "X-GitHub-Api-Version": "2022-11-28",
   };
   const markedBody = `${PR_COMMENT_MARKER}\n${body}`;
-  const listUrl = `${safeBase}/repos/${repo}/issues/${prNumber}/comments?per_page=100`;
-  const listRes = await fetcher(listUrl, { headers });
-  if (!listRes.ok) {
-    return { ok: false, action: "list_failed", status: listRes.status };
-  }
-  const comments = await listRes.json();
-  const existing = Array.isArray(comments)
-    ? comments.find(
+  const maxPages = 20;
+  let existing = null;
+  for (let page = 1; page <= maxPages; page += 1) {
+    const listUrl = `${safeBase}/repos/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`;
+    const listRes = await fetcher(listUrl, { headers });
+    if (!listRes.ok) {
+      return { ok: false, action: "list_failed", status: listRes.status };
+    }
+    const comments = await listRes.json();
+    if (!Array.isArray(comments) || comments.length === 0) break;
+    existing =
+      comments.find(
         (c) =>
           typeof c?.body === "string" && c.body.includes(PR_COMMENT_MARKER),
-      )
-    : null;
+      ) ?? null;
+    if (existing || comments.length < 100) break;
+  }
 
   if (existing && Number.isSafeInteger(existing.id)) {
     const patchRes = await fetcher(
