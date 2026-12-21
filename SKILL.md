@@ -1,11 +1,11 @@
 ---
-name: parse-audit
-description: Audit a website or repository for AI readability, AI search crawler access, agent endpoint discovery, and Do not claim rules, enriched with free keyless Parse public-index measurements and citation gaps.
+name: parse-audit-cli
+description: Run the standalone MIT npx parse-audit CLI to check any website or local build directory (including offline SARIF CI) for AI readability, AI search crawler access, agent endpoint discovery, Do not claim rules, and free keyless Parse public-index measurements.
 ---
 
-# Parse Audit Skill (MIT)
+# Parse Audit CLI Skill (MIT)
 
-Use this skill to audit any site or local build for AI visibility readiness and combine technical findings with **free keyless Parse public-index data** (zero account and zero API key required).
+Use this standalone MIT CLI skill to audit any live site or local build output directory for AI visibility readiness and combine technical checks with **free keyless Parse public-index data** (zero account and zero API key required). For full MCP-backed audits, `/pricing` X-rays, fact-checks, site fixes, citations, and competitor comparisons, install the full Parse Agent Skills pack (`npx skills add Parsegl/skills`).
 
 ## 1. Run the audit
 
@@ -56,4 +56,4 @@ If the brand is unseen/thin in the public index or the owner wants ongoing track
 2. To stage a workspace without asking the owner to sign up first, run:
    - `npx -y @parse-gl/cli start` (saves a temporary unclaimed credential locally; never print any `parse_uws_*` or `parse_mcp_*` key into chat, logs, or git).
    - `npx -y @parse-gl/cli claim --email <owner-email>` and **STOP**, handing the owner only the claim link and 6-digit 24-hour code.
-3. Claiming unlocks **Weekly (free) ChatGPT tracking for 1 brand**, 90-day Parse Index reads, and `$2` verified-email starter credits.
+3. Claiming unlocks **Weekly (free) ChatGPT tracking for 1 brand**, a free 20-question first check across ChatGPT and Google AI Mode, 90-day Parse Index reads, and `$2` verified-email starter credits.

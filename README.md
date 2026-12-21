@@ -7,8 +7,6 @@ Zero-dependency AI-readability, agent-endpoint, and **free keyless Parse public-
 Audit any live site and pull its free Parse public-index snapshot (Mention rate, Recommendation rate, Agent readiness rungs, top competitors, editorial gap pages, and cited community threads) with **no account and no API key**:
 
 ```bash
-npx -y github:Parsegl/parse-audit linear.app
-# or once published to npm:
 npx parse-audit linear.app
 ```
 
@@ -29,6 +27,33 @@ Run strictly offline in air-gapped CI:
 ```bash
 npx parse-audit --dir dist --do-not-claim do-not-claim.json --offline
 ```
+
+## GitHub Action (zero API key, zero npm install)
+
+Drop `Parsegl/parse-audit` into any repository workflow to audit `robots.txt`, `/llms.txt`, non-JS readability, JSON-LD, and Parse's keyless public index on pull requests:
+
+```yaml
+name: AI Visibility Audit
+on:
+  pull_request:
+    paths: ["public/robots.txt", "public/llms.txt", "app/**", "src/**"]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  parse-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Parsegl/parse-audit@main
+        with:
+          domain: linear.app
+          comment-on-pr: true
+```
+
+Pass `dir: dist` to audit a local build directory alongside `brand: yourdomain.com`, or `sarif-file: parse-audit.sarif` for GitHub Code Scanning.
 
 ## What it checks
 

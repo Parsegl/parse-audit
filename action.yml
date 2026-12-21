@@ -1,0 +1,85 @@
+name: "Parse AI-Visibility Audit"
+description: "Free, zero-API-key AI-readability, crawler, agent-discovery, and Parse public-index audit with optional SARIF and PR comments."
+branding:
+  icon: "search"
+  color: "gray-dark"
+
+inputs:
+  domain:
+    description: "Public domain to audit (e.g. linear.app). Sets both live URL (unless dir is set) and Parse public-index brand."
+    required: false
+    default: ""
+  url:
+    description: "Explicit live URL to inspect (overrides https://<domain>)."
+    required: false
+    default: ""
+  dir:
+    description: "Local build output directory to audit (index.html, robots.txt, llms.txt, .well-known/)."
+    required: false
+    default: ""
+  brand:
+    description: "Brand domain for free keyless Parse public-index lookup (defaults to domain)."
+    required: false
+    default: ""
+  do-not-claim:
+    description: "Path to a JSON or newline-separated list of forbidden claims to fail on."
+    required: false
+    default: ""
+  offline:
+    description: "Skip all network calls (local files only)."
+    required: false
+    default: "false"
+  no-gaps:
+    description: "Skip free editorial and community citation gap lookups."
+    required: false
+    default: "false"
+  strict:
+    description: "Fail the check on warnings as well as errors."
+    required: false
+    default: "false"
+  sarif-file:
+    description: "Optional file path to write SARIF v2.1.0 output for GitHub Code Scanning."
+    required: false
+    default: ""
+  comment-on-pr:
+    description: "Post or update a sticky Markdown audit summary comment on pull requests (requires pull-requests: write)."
+    required: false
+    default: "false"
+  github-token:
+    description: "GitHub token used when comment-on-pr is true."
+    required: false
+    default: "${{ github.token }}"
+
+outputs:
+  errors:
+    description: "Number of site readiness errors."
+    value: ${{ steps.audit.outputs.errors }}
+  warnings:
+    description: "Number of site readiness warnings."
+    value: ${{ steps.audit.outputs.warnings }}
+  visibility-state:
+    description: "Parse public-index visibility state (measured, thin, unseen, offline, skipped, rate_limited, or error)."
+    value: ${{ steps.audit.outputs.visibility-state }}
+  sarif-file:
+    description: "Path to generated SARIF file, if requested."
+    value: ${{ steps.audit.outputs.sarif-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run parse-audit
+      id: audit
+      shell: bash
+      env:
+        INPUT_DOMAIN: ${{ inputs.domain }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_DIR: ${{ inputs.dir }}
+        INPUT_BRAND: ${{ inputs.brand }}
+        INPUT_DO_NOT_CLAIM: ${{ inputs.do-not-claim }}
+        INPUT_OFFLINE: ${{ inputs.offline }}
+        INPUT_NO_GAPS: ${{ inputs.no-gaps }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_COMMENT_ON_PR: ${{ inputs.comment-on-pr }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: node "${GITHUB_ACTION_PATH}/bin/github-action.mjs"

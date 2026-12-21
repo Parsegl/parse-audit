@@ -21,8 +21,8 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const FREE_PARSE_NEXT_STEPS = {
   inspectWorkspace: "https://parse.gl/workspace",
   onboardDocs: "https://parse.gl/docs/onboard-with-your-agent",
-  startUnclaimed: "npx -y parse-gl start",
-  claimUnclaimed: "npx -y parse-gl claim --email <your-email>",
+  startUnclaimed: "npx -y @parse-gl/cli start",
+  claimUnclaimed: "npx -y @parse-gl/cli claim --email <your-email>",
   freeTrackingSummary:
     "Weekly (free) ChatGPT tracking for 1 brand, plus 90-day Parse Index reads and $2 verified-email starter credits.",
 };
@@ -130,14 +130,21 @@ function answersOfMarketRow(row) {
 }
 
 /** Parse real `check_brand` market rows (`market.name`, `share_named`,
- * `share_recommended`) while honoring the 20-answer denominator floor. */
+ * `share_recommended`) while honoring the 20-answer denominator floor and
+ * aligning with `data.rivals.market.id` when present so standing and rival
+ * rates share one market denominator. */
 function extractPrimaryMarket(data) {
   const markets = Array.isArray(data?.markets) ? data.markets : [];
   if (markets.length === 0) return null;
+  const rivalsMarketId =
+    typeof data?.rivals?.market?.id === "string" ? data.rivals.market.id : null;
+  const matched = rivalsMarketId
+    ? markets.find((row) => row?.market?.id === rivalsMarketId)
+    : null;
   const sorted = [...markets].sort(
     (a, b) => answersOfMarketRow(b) - answersOfMarketRow(a),
   );
-  const top = sorted[0];
+  const top = matched ?? sorted[0];
   if (!top || typeof top !== "object") return null;
 
   const answers = answersOfMarketRow(top);
@@ -326,12 +333,19 @@ export async function fetchFreeParseSnapshot({
 
   // Only fetch gap samples for measured brands with a valid brd_ ID.
   if (includeGaps && visibilityState === "measured" && brand?.id) {
+    const marketFilter = primaryMarket?.id
+      ? { market: [primaryMarket.id] }
+      : {};
     const [editorialRes, communityRes] = await Promise.all([
       postTool({
         origin,
         tool: "search_cited_pages",
         body: {
-          filter: { brand: [brand.id] },
+          filter: {
+            brand: [brand.id],
+            brandRule: "not_named",
+            ...marketFilter,
+          },
           pages: "third_party",
           listsBrand: false,
         },
@@ -342,7 +356,7 @@ export async function fetchFreeParseSnapshot({
         origin,
         tool: "search_cited_pages",
         body: {
-          filter: { brand: [brand.id] },
+          filter: { brand: [brand.id], ...marketFilter },
           pages: "community",
         },
         fetcher,
@@ -361,6 +375,11 @@ export async function fetchFreeParseSnapshot({
     }
   }
 
+  const liveSiteProbe =
+    data.liveSiteProbe && typeof data.liveSiteProbe === "object"
+      ? data.liveSiteProbe
+      : null;
+
   return {
     status: "ok",
     costCredits: Number(checkReply.parsed?.meta?.costCredits ?? 0) || 0,
@@ -370,9 +389,11 @@ export async function fetchFreeParseSnapshot({
     primaryMarket,
     competitors,
     agentReadiness,
+    liveSiteProbe,
     editorialGaps,
     communityThreads,
     gapsRateLimited,
+    claimUrl: `https://parse.gl/register?from=agent&brand=${encodeURIComponent(cleanDomain)}`,
     nextSteps: FREE_PARSE_NEXT_STEPS,
   };
 }

@@ -15,10 +15,10 @@ const MAX_ROBOTS_RULE_LENGTH = 2_048;
 /** AI search crawlers required for answer-engine retrieval (training-only bots
  * like GPTBot, ClaudeBot, and CCBot are intentionally excluded). */
 export const AI_SEARCH_CRAWLERS = [
-  { token: "OAI-SearchBot", engine: "ChatGPT Search" },
+  { token: "OAI-SearchBot", engine: "ChatGPT" },
   { token: "Googlebot", engine: "Google AI Mode" },
   { token: "PerplexityBot", engine: "Perplexity" },
-  { token: "Claude-SearchBot", engine: "Claude Search" },
+  { token: "Claude-SearchBot", engine: "Claude" },
 ];
 
 const NOINDEX_META_NAMES = new Set([
@@ -56,7 +56,8 @@ export const AUDIT_RULES = {
   },
   "parse-audit/noindex": {
     id: "parse-audit/noindex",
-    shortDescription: "Do not set noindex on public pages meant for AI retrieval",
+    shortDescription:
+      "Do not set noindex on public pages meant for AI retrieval",
     defaultLevel: "error",
   },
   "parse-audit/visible-html": {
@@ -77,7 +78,8 @@ export const AUDIT_RULES = {
   },
   "parse-audit/agent-discovery": {
     id: "parse-audit/agent-discovery",
-    shortDescription: "Expose an agent or MCP discovery document or link relation",
+    shortDescription:
+      "Expose an agent or MCP discovery document or link relation",
     defaultLevel: "note",
   },
   "parse-audit/do-not-claim": {
@@ -585,15 +587,14 @@ export async function runAudit(options = {}) {
   } = options;
 
   const findings = [];
-  const parsedUrl = url
-    ? validateAuditUrl(url, { allowPrivateHosts })
-    : null;
+  const parsedUrl = url ? validateAuditUrl(url, { allowPrivateHosts }) : null;
   let targetOrigin = parsedUrl ? parsedUrl.origin : null;
   let targetPath = parsedUrl
     ? `${parsedUrl.pathname || "/"}${parsedUrl.search}`
     : "/";
   const resolvedBrand =
-    normalizeDomain(brand) || (parsedUrl ? normalizeDomain(parsedUrl.href) : "");
+    normalizeDomain(brand) ||
+    (parsedUrl ? normalizeDomain(parsedUrl.href) : "");
 
   let html = null;
   let htmlLocation = htmlPath ?? url ?? null;
@@ -776,7 +777,7 @@ export async function runAudit(options = {}) {
         ruleId: "parse-audit/noindex",
         level: "error",
         location: htmlLocation ?? "index.html",
-        message: 'Page sets noindex via <meta> or X-Robots-Tag.',
+        message: "Page sets noindex via <meta> or X-Robots-Tag.",
       });
     }
 
@@ -990,6 +991,83 @@ export function formatText(report) {
 
 export function formatJson(report) {
   return `${JSON.stringify(report, null, 2)}\n`;
+}
+
+export function formatMarkdown(report) {
+  const label =
+    report.target.brand ??
+    report.target.url ??
+    report.target.dir ??
+    report.target.htmlPath ??
+    "site";
+  const statusBadge =
+    report.summary.errors > 0
+      ? `❌ ${report.summary.errors} error(s), ${report.summary.warnings} warning(s)`
+      : report.summary.warnings > 0
+        ? `⚠️ 0 errors, ${report.summary.warnings} warning(s)`
+        : "✅ All checked AI-readability rules passed";
+
+  const lines = [
+    `### Parse AI-Visibility & Readiness Audit (${label})`,
+    "",
+    `**Status:** ${statusBadge} · **Visible non-JS text:** ${report.summary.visibleChars.toLocaleString("en-US")} chars · **JSON-LD blocks:** ${report.summary.jsonLdCount} · **/llms.txt:** ${report.summary.hasLlmsTxt ? "Present" : "Missing"}`,
+  ];
+
+  if (report.findings.length > 0) {
+    lines.push("", "#### Site readiness findings", "");
+    for (const f of report.findings) {
+      const icon =
+        f.level === "error" ? "❌" : f.level === "warning" ? "⚠️" : "ℹ️";
+      lines.push(
+        `- ${icon} **\`${f.ruleId}\`** (\`${f.location}\`): ${f.message}`,
+      );
+    }
+  }
+
+  const pi = report.parseIndex;
+  const targetDomain = pi?.domain ?? report.target.brand;
+  if (pi && pi.status === "ok") {
+    lines.push("", "#### Free Parse Public-Index Snapshot ($0, keyless)", "");
+    if (pi.visibilityState === "measured" && pi.primaryMarket) {
+      const m = pi.primaryMarket;
+      lines.push(
+        `- **Standing (${m.name}):** Mention rate **${pct(m.mentionedRate)}** · Recommendation rate **${pct(m.recommendedRate)}** (${m.answers.toLocaleString("en-US")} answers)`,
+      );
+      if (pi.competitors.length > 0) {
+        lines.push(`- **Top competitors:** ${pi.competitors.join(", ")}`);
+      }
+      if (pi.editorialGaps.length > 0) {
+        lines.push(
+          "- **Top third-party pages cited in answers omitting this brand:**",
+        );
+        for (const row of pi.editorialGaps.slice(0, 3)) {
+          lines.push(`  - ${row.url}`);
+        }
+      }
+    } else if (pi.visibilityState === "thin") {
+      lines.push(
+        `- **Coverage:** Thin (${pi.primaryMarket?.answers ?? 0} answers; market share requires >= 20 answers).`,
+      );
+    } else {
+      lines.push(
+        `- **Coverage:** \`${pi.domain}\` is not yet indexed in Parse's 90-day public panel.`,
+      );
+    }
+  } else if (pi && pi.status === "rate_limited") {
+    lines.push("", `> Parse public-index snapshot rate-limited: ${pi.message}`);
+  }
+
+  if (targetDomain) {
+    const claimUrl =
+      pi?.claimUrl ??
+      `https://parse.gl/register?from=agent&brand=${encodeURIComponent(targetDomain)}`;
+    lines.push(
+      "",
+      `[Track ${targetDomain} free on Parse (20 buyer questions + $2 starter credit)](${claimUrl}) · Quick CLI check: \`curl -s https://agent.parse.gl/check/${encodeURIComponent(targetDomain)}\``,
+    );
+  }
+
+  return `${lines.join("\n")}\n`;
 }
 
 export function formatSarif(report) {

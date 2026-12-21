@@ -3,7 +3,13 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { formatJson, formatSarif, formatText, runAudit } from "../src/audit.mjs";
+import {
+  formatJson,
+  formatMarkdown,
+  formatSarif,
+  formatText,
+  runAudit,
+} from "../src/audit.mjs";
 import { DEFAULT_PARSE_API_ORIGIN } from "../src/parse-free.mjs";
 
 const HELP = `parse-audit (MIT): AI readability, agent discovery, and free Parse public-index audit
@@ -24,7 +30,7 @@ Options:
   --no-gaps               Skip free editorial/community citation gap lookups
   --allow-private         Allow auditing localhost or private-network URLs
   --parse-api <origin>    Override Parse API origin (default ${DEFAULT_PARSE_API_ORIGIN})
-  --format <fmt>          Output format: text (default), json, or sarif
+  --format <fmt>          Output format: text (default), markdown, json, or sarif
   --strict                Exit 1 on warnings as well as errors
   --help, -h              Show this help text
 
@@ -88,9 +94,10 @@ export function parseArgs(argv) {
     }
   }
 
-  if (!["text", "json", "sarif"].includes(opts.format)) {
+  if (opts.format === "md") opts.format = "markdown";
+  if (!["text", "markdown", "json", "sarif"].includes(opts.format)) {
     throw new Error(
-      `Invalid --format "${opts.format}". Expected text, json, or sarif.`,
+      `Invalid --format "${opts.format}". Expected text, markdown, json, or sarif.`,
     );
   }
 
@@ -134,9 +141,11 @@ export async function main(argv = process.argv.slice(2)) {
   const output =
     opts.format === "json"
       ? formatJson(report)
-      : opts.format === "sarif"
-        ? formatSarif(report)
-        : formatText(report);
+      : opts.format === "markdown"
+        ? formatMarkdown(report)
+        : opts.format === "sarif"
+          ? formatSarif(report)
+          : formatText(report);
   process.stdout.write(output);
 
   if (report.summary.errors > 0) return 1;
