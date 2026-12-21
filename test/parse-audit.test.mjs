@@ -9,6 +9,7 @@ import {
   extractAgentDiscoveryLinks,
   extractVisibleText,
   formatJson,
+  formatMarkdown,
   formatSarif,
   formatText,
   hasHeaderNoindex,
@@ -18,7 +19,13 @@ import {
   validateAuditUrl,
 } from "../src/audit.mjs";
 import { fetchFreeParseSnapshot, normalizeDomain } from "../src/parse-free.mjs";
+import {
+  PR_COMMENT_MARKER,
+  runGithubAction,
+  upsertPullRequestComment,
+} from "../bin/github-action.mjs";
 import { main, parseArgs } from "../bin/parse-audit.mjs";
+import { readFileSync } from "node:fs";
 
 const tempDirs = [];
 const servers = [];
@@ -119,11 +126,7 @@ describe("RFC 9309 robots.txt AI search crawler rules", () => {
       false,
     );
     assert.equal(
-      isCrawlerAllowed(
-        wildcardPrefixRobots,
-        "OAI-SearchBot",
-        "/data.json?v=1",
-      ),
+      isCrawlerAllowed(wildcardPrefixRobots, "OAI-SearchBot", "/data.json?v=1"),
       true,
     );
     assert.equal(
@@ -181,7 +184,9 @@ describe("HTML, X-Robots-Tag, and RFC 8288 discovery helpers", () => {
 
   it("rejects non-HTTP schemes and private hosts unless explicitly opted in", () => {
     assert.throws(() => validateAuditUrl("file:///etc/passwd"));
-    assert.throws(() => validateAuditUrl("http://169.254.169.254/latest/meta-data"));
+    assert.throws(() =>
+      validateAuditUrl("http://169.254.169.254/latest/meta-data"),
+    );
     assert.throws(() => validateAuditUrl("http://127.0.0.1:8080/"));
     assert.throws(() => validateAuditUrl("http://[fc00::1]/"));
     assert.throws(() => validateAuditUrl("http://[fe80::1]/"));
@@ -298,7 +303,9 @@ describe("live HTTP audit + free keyless Parse public-index integration", () => 
       }
       if (req.url === "/llms.txt") {
         res.writeHead(200, { "Content-Type": "text/markdown" });
-        res.end("# Linear\n\n> Issue tracking built for high-velocity teams.\n");
+        res.end(
+          "# Linear\n\n> Issue tracking built for high-velocity teams.\n",
+        );
         return;
       }
       if (req.url === "/.well-known/mcp.json") {
@@ -360,7 +367,11 @@ describe("live HTTP audit + free keyless Parse public-index integration", () => 
         req.url === "/v1/tools/search_cited_pages" &&
         body.pages === "third_party"
       ) {
-        assert.deepEqual(body.filter, { brand: ["brd_linear"] });
+        assert.deepEqual(body.filter, {
+          brand: ["brd_linear"],
+          brandRule: "not_named",
+          market: ["mkt_agile"],
+        });
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
@@ -382,7 +393,10 @@ describe("live HTTP audit + free keyless Parse public-index integration", () => 
         req.url === "/v1/tools/search_cited_pages" &&
         body.pages === "community"
       ) {
-        assert.deepEqual(body.filter, { brand: ["brd_linear"] });
+        assert.deepEqual(body.filter, {
+          brand: ["brd_linear"],
+          market: ["mkt_agile"],
+        });
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
@@ -438,7 +452,7 @@ describe("live HTTP audit + free keyless Parse public-index integration", () => 
     assert.ok(text.includes("Recommendation rate: 34%"));
     assert.ok(text.includes("https://review.example/best-issue-trackers"));
     assert.ok(text.includes("reddit.com"));
-    assert.ok(text.includes("npx -y parse-gl start"));
+    assert.ok(text.includes("npx -y @parse-gl/cli start"));
   });
 
   it("withholds percentage shares and skips extra gap calls when Parse index answers are below the 20-answer floor", async () => {
@@ -538,7 +552,13 @@ describe("CLI argument parsing and exit codes", () => {
     };
     process.stderr.write = () => true;
     try {
-      const okCode = await main(["--dir", dir, "--offline", "--format", "json"]);
+      const okCode = await main([
+        "--dir",
+        dir,
+        "--offline",
+        "--format",
+        "json",
+      ]);
       assert.equal(okCode, 0);
       assert.equal(JSON.parse(captured).summary.warnings, 1);
 
@@ -556,7 +576,11 @@ describe("CLI argument parsing and exit codes", () => {
       const badFlagCode = await main(["--not-a-real-flag"]);
       assert.equal(badFlagCode, 2);
 
-      const badSchemeCode = await main(["--url", "file:///etc/passwd", "--offline"]);
+      const badSchemeCode = await main([
+        "--url",
+        "file:///etc/passwd",
+        "--offline",
+      ]);
       assert.equal(badSchemeCode, 2);
 
       writeFileSync(
@@ -576,6 +600,257 @@ describe("CLI argument parsing and exit codes", () => {
     } finally {
       process.stdout.write = origOut;
       process.stderr.write = origErr;
+    }
+  });
+});
+
+describe("GitHub Action, Markdown output, and rivals.market alignment", () => {
+  it("aligns primaryMarket and editorial gap filter with data.rivals.market.id", async () => {
+    const calls = [];
+    const mockFetcher = async (url, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ url: String(url), body });
+      if (String(url).endsWith("/v1/tools/check_brand")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              kind: "measured",
+              brand: { id: "brd_1", name: "Acme", domain: "acme.io" },
+              markets: [
+                {
+                  market: { id: "mkt_broad", name: "Broad Category" },
+                  answers: 500,
+                  share_named: { value: 0.05 },
+                  share_recommended: { value: 0.02 },
+                },
+                {
+                  market: { id: "mkt_focused", name: "Focused Category" },
+                  answers: 100,
+                  share_named: { value: 0.45 },
+                  share_recommended: { value: 0.31 },
+                },
+              ],
+              rivals: {
+                market: { id: "mkt_focused", name: "Focused Category" },
+                rows: [{ brand: { name: "RivalCo" } }],
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            rows: [
+              {
+                url: "https://guides.example/best-focused",
+                title: "Best Focused",
+                answers: 8,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const snap = await fetchFreeParseSnapshot({
+      domain: "acme.io",
+      fetcher: mockFetcher,
+    });
+    assert.equal(snap.status, "ok");
+    assert.equal(snap.primaryMarket.id, "mkt_focused");
+    assert.equal(snap.primaryMarket.name, "Focused Category");
+    assert.equal(snap.primaryMarket.mentionedRate, 0.45);
+    const editorialCall = calls.find((c) => c.body?.pages === "third_party");
+    assert.deepEqual(editorialCall.body.filter.market, ["mkt_focused"]);
+    assert.equal(editorialCall.body.filter.brandRule, "not_named");
+  });
+
+  it("renders Markdown report and runs GitHub Action with summary, outputs, SARIF, and sticky PR comments", async () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      path.join(dir, "index.html"),
+      `<!doctype html><html><head><script type="application/ld+json">{"@type":"Organization","name":"Ok"}</script></head><body><main>${LONG_BODY}</main></body></html>`,
+    );
+    writeFileSync(path.join(dir, "robots.txt"), "User-agent: *\nAllow: /\n");
+    writeFileSync(
+      path.join(dir, "llms.txt"),
+      "# Acme\n\n> Developer observability platform and documentation index.\n",
+    );
+    mkdirSync(path.join(dir, ".well-known", "mcp"), { recursive: true });
+    writeFileSync(
+      path.join(dir, ".well-known", "mcp", "server-card.json"),
+      JSON.stringify({ name: "ok" }),
+    );
+
+    const summaryFile = path.join(dir, "summary.md");
+    const outputFile = path.join(dir, "github-output.txt");
+    const sarifFile = path.join(dir, "out", "audit.sarif");
+    const eventFile = path.join(dir, "event.json");
+    writeFileSync(
+      eventFile,
+      JSON.stringify({ pull_request: { number: 42 } }),
+      "utf8",
+    );
+
+    const ghComments = [];
+    const ghApiUrl = await startServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        if (
+          req.method === "GET" &&
+          req.url?.startsWith("/repos/acme/web/issues/42/comments")
+        ) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(ghComments));
+          return;
+        }
+        if (
+          req.method === "POST" &&
+          req.url === "/repos/acme/web/issues/42/comments"
+        ) {
+          const parsed = JSON.parse(raw);
+          const item = { id: 901, body: parsed.body };
+          ghComments.push(item);
+          res.writeHead(201, { "content-type": "application/json" });
+          res.end(JSON.stringify(item));
+          return;
+        }
+        if (
+          req.method === "PATCH" &&
+          req.url === "/repos/acme/web/issues/comments/901"
+        ) {
+          const parsed = JSON.parse(raw);
+          ghComments[0].body = parsed.body;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(ghComments[0]));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    const baseEnv = {
+      INPUT_DIR: dir,
+      INPUT_BRAND: "acme.io",
+      INPUT_OFFLINE: "true",
+      INPUT_SARIF_FILE: sarifFile,
+      INPUT_COMMENT_ON_PR: "true",
+      GITHUB_TOKEN: "ghs_test_token",
+      GITHUB_REPOSITORY: "acme/web",
+      GITHUB_EVENT_PATH: eventFile,
+      GITHUB_STEP_SUMMARY: summaryFile,
+      GITHUB_OUTPUT: outputFile,
+      GITHUB_API_URL: ghApiUrl,
+    };
+
+    const code1 = await runGithubAction({
+      env: baseEnv,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(code1, 0);
+    assert.equal(ghComments.length, 1);
+    assert.ok(ghComments[0].body.includes(PR_COMMENT_MARKER));
+    assert.ok(
+      ghComments[0].body.includes(
+        "Parse AI-Visibility & Readiness Audit (acme.io)",
+      ),
+    );
+    assert.ok(
+      ghComments[0].body.includes(
+        "https://parse.gl/register?from=agent&brand=acme.io",
+      ),
+    );
+    assert.ok(
+      readFileSync(summaryFile, "utf8").includes(
+        "All checked AI-readability rules passed",
+      ),
+    );
+    assert.ok(readFileSync(outputFile, "utf8").includes("errors=0"));
+    assert.equal(JSON.parse(readFileSync(sarifFile, "utf8")).version, "2.1.0");
+
+    // Second run updates the existing sticky comment rather than duplicating it.
+    const code2 = await runGithubAction({
+      env: baseEnv,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(code2, 0);
+    assert.equal(ghComments.length, 1);
+
+    // Pagination: when a PR already has 100 comments on page 1, find & PATCH
+    // the sticky comment on page 2 instead of posting a duplicate.
+    const patchedBodies = [];
+    const pagedRes = await upsertPullRequestComment({
+      body: "Updated audit body",
+      repo: "acme/web",
+      prNumber: 99,
+      token: "ghs_test",
+      apiUrl: "https://api.github.test",
+      fetcher: async (url, init) => {
+        const parsedUrl = new URL(String(url));
+        const page = parsedUrl.searchParams.get("page");
+        if ((!init?.method || init.method === "GET") && page === "1") {
+          const filler = Array.from({ length: 100 }, (_, i) => ({
+            id: i + 1,
+            body: `unrelated comment ${i + 1}`,
+          }));
+          return new Response(JSON.stringify(filler), { status: 200 });
+        }
+        if ((!init?.method || init.method === "GET") && page === "2") {
+          return new Response(
+            JSON.stringify([{ id: 555, body: `${PR_COMMENT_MARKER}\nold` }]),
+            { status: 200 },
+          );
+        }
+        if (
+          init?.method === "PATCH" &&
+          parsedUrl.pathname.endsWith("/issues/comments/555")
+        ) {
+          patchedBodies.push(JSON.parse(init.body).body);
+          return new Response(JSON.stringify({ id: 555 }), { status: 200 });
+        }
+        throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
+      },
+    });
+    assert.equal(pagedRes.ok, true);
+    assert.equal(pagedRes.action, "updated");
+    assert.equal(pagedRes.commentId, 555);
+    assert.equal(patchedBodies.length, 1);
+
+    // Format helper directly emits Markdown.
+    const report = await runAudit({ dir, brand: "acme.io", offline: true });
+    assert.ok(
+      formatMarkdown(report).includes(
+        "curl -s https://agent.parse.gl/check/acme.io",
+      ),
+    );
+
+    // Security invariant: action.yml never interpolates ${{ inputs.* }} inside run: blocks.
+    const actionYaml = readFileSync(
+      path.resolve(
+        path.dirname(new URL(import.meta.url).pathname),
+        "../action.yml",
+      ),
+      "utf8",
+    );
+    const runLines = actionYaml
+      .split(/\r?\n/u)
+      .filter((line) => /^\s*run:/u.test(line));
+    assert.ok(runLines.length > 0);
+    for (const line of runLines) {
+      assert.equal(
+        line.includes("${{"),
+        false,
+        `Unsafe interpolation in run line: ${line}`,
+      );
     }
   });
 });

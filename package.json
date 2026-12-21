@@ -21,6 +21,7 @@
     "LICENSE",
     "README.md",
     "SKILL.md",
+    "action.yml",
     "bin/",
     "src/"
   ],
@@ -32,13 +33,5 @@
     "robots-txt",
     "sarif",
     "parse"
-  ],
-  "homepage": "https://parse.gl",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/Parsegl/parse-audit.git"
-  },
-  "bugs": {
-    "url": "https://github.com/Parsegl/parse-audit/issues"
-  }
+  ]
 }
