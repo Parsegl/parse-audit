@@ -15,6 +15,12 @@ For a live site plus free Parse public-index measurements:
 npx parse-audit <domain>
 ```
 
+For a zero-install compact Markdown/JSON receipt straight from Parse's keyless endpoint:
+
+```bash
+curl -s https://agent.parse.gl/check/<domain>
+```
+
 For a local build directory in CI or inside a repository (still pulls free keyless Parse visibility and gap data for `--brand`):
 
 ```bash
@@ -48,6 +54,6 @@ If the brand is unseen/thin in the public index or the owner wants ongoing track
 
 1. Show the live read-only Parse demo first: `https://parse.gl/workspace`.
 2. To stage a workspace without asking the owner to sign up first, run:
-   - `npx -y parse-gl start` (saves a temporary unclaimed credential locally; never print any `parse_uws_*` or `parse_mcp_*` key into chat, logs, or git).
-   - `npx -y parse-gl claim --email <owner-email>` and **STOP**, handing the owner only the claim link and 6-digit 24-hour code.
+   - `npx -y @parse-gl/cli start` (saves a temporary unclaimed credential locally; never print any `parse_uws_*` or `parse_mcp_*` key into chat, logs, or git).
+   - `npx -y @parse-gl/cli claim --email <owner-email>` and **STOP**, handing the owner only the claim link and 6-digit 24-hour code.
 3. Claiming unlocks **Weekly (free) ChatGPT tracking for 1 brand**, 90-day Parse Index reads, and `$2` verified-email starter credits.

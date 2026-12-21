@@ -12,6 +12,12 @@ npx -y github:Parsegl/parse-audit linear.app
 npx parse-audit linear.app
 ```
 
+Or pull a zero-install compact Markdown/JSON receipt straight from Parse's keyless endpoint:
+
+```bash
+curl -s https://agent.parse.gl/check/linear.app
+```
+
 Audit a local build output directory before deploy (with SARIF v2.1.0 output for GitHub Code Scanning):
 
 ```bash
@@ -45,7 +51,7 @@ Unless `--offline` is passed, `parse-audit` queries Parse's public logged-out RE
 Want ongoing weekly tracking or full Issues, Facts, and Proof?
 
 - Inspect curated live brand workspaces read-only at [parse.gl/workspace](https://parse.gl/workspace).
-- Stage a free unclaimed workspace from your terminal or coding agent with `npx -y parse-gl start` and `npx -y parse-gl claim --email <you>` (Weekly ChatGPT tracking for 1 brand is free).
+- Stage a free unclaimed workspace from your terminal or coding agent with `npx -y @parse-gl/cli start` and `npx -y @parse-gl/cli claim --email <you>` (Weekly ChatGPT tracking for 1 brand is free).
 - Read the agent onboarding guide at [parse.gl/docs/onboard-with-your-agent](https://parse.gl/docs/onboard-with-your-agent).
 
 ## Use as an Agent Skill
