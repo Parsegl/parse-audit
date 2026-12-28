@@ -84,7 +84,7 @@ export const AUDIT_RULES = {
   },
   "parse-audit/do-not-claim": {
     id: "parse-audit/do-not-claim",
-    shortDescription: "Do not ship prohibited claims in audited content",
+    shortDescription: "Audited content must not say a forbidden phrase",
     defaultLevel: "error",
   },
 };
@@ -816,13 +816,21 @@ export async function runAudit(options = {}) {
 
     if (doNotClaimPath) {
       const forbidden = loadDoNotClaimRules(doNotClaimPath);
+      if (forbidden.length === 0) {
+        findings.push({
+          ruleId: "parse-audit/do-not-claim",
+          level: "warning",
+          location: doNotClaimPath,
+          message: "No phrase was checked: the file holds none.",
+        });
+      }
       for (const phrase of forbidden) {
         if (phraseAppearsInText(visible, phrase)) {
           findings.push({
             ruleId: "parse-audit/do-not-claim",
             level: "error",
             location: htmlLocation ?? "index.html",
-            message: `Audited copy contains prohibited Do not claim phrase: "${phrase}".`,
+            message: `Audited copy says a forbidden phrase: "${phrase}".`,
           });
         }
       }
@@ -886,6 +894,7 @@ export async function runAudit(options = {}) {
       htmlPath,
       brand: resolvedBrand || null,
     },
+    phrasesChecked: Boolean(doNotClaimPath),
     summary: {
       errors: errorCount,
       warnings: warningCount,
@@ -930,6 +939,9 @@ export function formatText(report) {
     for (const f of report.findings) {
       lines.push(`  [${f.level}] ${f.ruleId} (${f.location}): ${f.message}`);
     }
+  }
+  if (!report.phrasesChecked) {
+    lines.push("  Forbidden phrases: not checked, no --do-not-claim file.");
   }
 
   lines.push("");
@@ -1007,10 +1019,14 @@ export function formatMarkdown(report) {
         ? `⚠️ 0 errors, ${report.summary.warnings} warning(s)`
         : "✅ All checked AI-readability rules passed";
 
+  // Null when the page could not be read, or none was given.
+  const { visibleChars, jsonLdCount } = report.summary;
+  const read = visibleChars !== null;
+
   const lines = [
     `### Parse AI-Visibility & Readiness Audit (${label})`,
     "",
-    `**Status:** ${statusBadge} · **Visible non-JS text:** ${report.summary.visibleChars.toLocaleString("en-US")} chars · **JSON-LD blocks:** ${report.summary.jsonLdCount} · **/llms.txt:** ${report.summary.hasLlmsTxt ? "Present" : "Missing"}`,
+    `**Status:** ${statusBadge} · **Visible non-JS text:** ${read ? `${visibleChars.toLocaleString("en-US")} chars` : "not read"} · **JSON-LD blocks:** ${read ? jsonLdCount : "not read"} · **/llms.txt:** ${report.summary.hasLlmsTxt ? "Present" : "Missing"}`,
   ];
 
   if (report.findings.length > 0) {

@@ -22,7 +22,7 @@ inputs:
     required: false
     default: ""
   do-not-claim:
-    description: "Path to a JSON or newline-separated list of forbidden claims to fail on."
+    description: "Path to a JSON or newline-separated list of forbidden phrases to fail on."
     required: false
     default: ""
   offline:
