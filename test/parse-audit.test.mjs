@@ -854,3 +854,31 @@ describe("GitHub Action, Markdown output, and rivals.market alignment", () => {
     }
   });
 });
+
+describe("a page that cannot be read", () => {
+  it("is reported as not read, and the GitHub Action finishes", async () => {
+    const summaryPath = path.join(makeTempDir(), "summary.md");
+    const fetcher = async () => new Response("no", { status: 403 });
+    const report = await runAudit({
+      url: "https://acme.example/pricing",
+      offline: true,
+      allowPrivateHosts: true,
+      fetcher,
+    });
+    assert.equal(report.summary.visibleChars, null);
+    assert.match(formatMarkdown(report), /Visible non-JS text:\*\* not read/u);
+
+    await runGithubAction({
+      env: {
+        INPUT_URL: "https://acme.example/pricing",
+        INPUT_OFFLINE: "true",
+        INPUT_ALLOW_PRIVATE: "true",
+        GITHUB_STEP_SUMMARY: summaryPath,
+      },
+      fetcher,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.match(readFileSync(summaryPath, "utf8"), /not read/u);
+  });
+});
